@@ -1,0 +1,58 @@
+name: Publish Areeb
+on:
+  push:
+    branches: [main]
+    paths: [site.zip, share-card.html, 'overrides/**', .github/workflows/deploy.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the site
+        run: |
+          set -euo pipefail
+          mkdir -p site/ms && unzip -q site.zip -d site
+          # small later changes, without uploading site.zip again
+          if [ -d overrides ]; then cp -r overrides/. site/; fi
+          # speech model, from its source
+          HF=https://huggingface.co/Xenova/whisper-small/resolve/2d67713f236afa48a18992566e7647f6ca848e13
+          for f in added_tokens.json config.json generation_config.json merges.txt normalizer.json preprocessor_config.json special_tokens_map.json tokenizer.json tokenizer_config.json vocab.json; do
+            curl -sSfL --retry 3 -o site/ms/$f $HF/$f
+          done
+          get() {
+            curl -sSfL --retry 3 -o $1.onnx $HF/onnx/$2
+            echo "$3  $1.onnx" | sha256sum -c
+            gzip -9nc $1.onnx | split -b 24000000 -a 1 -d --additional-suffix=.bin - site/ms/$1
+          }
+          get enc encoder_model_quantized.onnx 969f5ac12974340386bf7a02ea6626003e5e2dee396ffc6ab0eec282bf55ba06
+          get dec decoder_model_merged_quantized.onnx fcfc6100dc7339e7507e10f8b274350be7c4f8d8b575f0293f94cc0e156d6d24
+          # the engine that runs the model
+          curl -sSfL --retry 3 https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.22.0-dev.20250409-89f8206ba4.tgz | tar xz
+          cp package/dist/ort-wasm-simd-threaded.jsep.mjs site/lib/ort-jsep.js
+          cp package/dist/ort-wasm-simd-threaded.jsep.wasm site/lib/ort-jsep.wasm
+          test -f site/ms/enc2.bin && test ! -f site/ms/enc3.bin
+          test -f site/ms/dec4.bin && test ! -f site/ms/dec5.bin
+      - name: Make the picture shown when the link is shared
+        run: |
+          set -euo pipefail
+          google-chrome --headless --no-sandbox --hide-scrollbars --window-size=1200,630 --virtual-time-budget=15000 --screenshot=site/share-card.png share-card.html
+          test "$(stat -c %s site/share-card.png)" -gt 15000
+          U=https://areebquran.github.io
+          sed -i "s|<meta property=\"og:image\" content=\"[^\"]*\">|<meta property=\"og:url\" content=\"$U/\"><meta property=\"og:image\" content=\"$U/share-card.png\"><meta property=\"og:image:width\" content=\"1200\"><meta property=\"og:image:height\" content=\"630\">|" site/index.html
+          grep -q "$U/share-card.png" site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
